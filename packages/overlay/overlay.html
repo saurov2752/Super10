@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=1920, height=1080" />
+<title>CricPulse Overlay</title>
+<meta name="claude:search" content="A TV-style live cricket scoreboard overlay for streaming. A transparent lower-third bar shows the score, overs, both batsmen, the bowler, this-over balls and run rate, with FOUR/SIX/WICKET flashes. Used as a browser source in OBS, vMix or PRISM, driven live over WebSocket. Opens in a self-animating demo when no feed is given." />
+<style>
+  :root {
+    --accent: #0E7A3B;
+    --accent2: #16a34a;
+    --bg: rgba(10, 16, 13, 0.92);
+    --bg2: rgba(16, 24, 20, 0.92);
+    --ink: #ffffff;
+    --muted: #b9c6bf;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    width: 1920px; height: 1080px;
+    background: transparent;            /* OBS composites over your video */
+    font-family: "Inter", "Segoe UI", system-ui, sans-serif;
+    overflow: hidden;
+  }
+  /* bottom lower-third */
+  #bar {
+    position: absolute; left: 48px; bottom: 54px;
+    display: flex; align-items: stretch;
+    height: 92px; border-radius: 12px; overflow: hidden;
+    box-shadow: 0 10px 40px rgba(0,0,0,.45);
+    transform: translateY(140px); opacity: 0;
+    transition: transform .5s cubic-bezier(.2,.8,.2,1), opacity .4s;
+  }
+  #bar.show { transform: translateY(0); opacity: 1; }
+  .seg { display: flex; flex-direction: column; justify-content: center; padding: 0 22px; background: var(--bg); }
+  .seg.alt { background: var(--bg2); }
+  .accent { background: linear-gradient(135deg, var(--accent), var(--accent2)); }
+  .label { font-size: 15px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
+  .accent .label { color: rgba(255,255,255,.85); }
+  .big { color: var(--ink); font-weight: 800; line-height: 1; }
+  .score { font-size: 46px; }
+  .overs { font-size: 20px; color: var(--muted); margin-top: 6px; }
+  .bat-row { display: flex; gap: 26px; }
+  .bat { color: var(--ink); }
+  .bat .nm { font-size: 22px; font-weight: 700; }
+  .bat .rb { font-size: 15px; color: var(--muted); }
+  .bat .dot { color: var(--accent2); font-weight: 900; }
+  .bowl .nm { font-size: 20px; font-weight: 700; color: var(--ink); }
+  .bowl .fig { font-size: 15px; color: var(--muted); margin-top: 6px; }
+  #thisover { display: flex; gap: 7px; align-items: center; }
+  .ball {
+    min-width: 30px; height: 30px; padding: 0 6px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 14px; font-weight: 800; color: #0b150f; background: #e8efe9;
+  }
+  .ball.four { background: #3b82f6; color: #fff; }
+  .ball.six { background: #8b5cf6; color: #fff; }
+  .ball.w { background: #ef4444; color: #fff; }
+  .ball.extra { background: #f59e0b; color: #241a02; }
+  #freehit {
+    position: absolute; left: 48px; bottom: 156px;
+    background: #f59e0b; color: #241a02; font-weight: 900; letter-spacing: .1em;
+    padding: 6px 14px; border-radius: 8px; font-size: 16px; display: none;
+  }
+  #chase { font-size: 15px; color: var(--muted); margin-top: 6px; }
+  /* big flash for FOUR / SIX / WICKET */
+  #flash {
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    pointer-events: none; opacity: 0;
+  }
+  #flash .txt {
+    font-size: 180px; font-weight: 900; letter-spacing: .04em;
+    color: #fff; text-shadow: 0 8px 40px rgba(0,0,0,.6);
+    transform: scale(.6);
+  }
+  #flash.go { animation: pop 1.1s ease forwards; }
+  #flash.go .txt { animation: popt 1.1s ease forwards; }
+  @keyframes pop { 0%{opacity:0} 12%{opacity:1} 80%{opacity:1} 100%{opacity:0} }
+  @keyframes popt { 0%{transform:scale(.6)} 20%{transform:scale(1.08)} 80%{transform:scale(1.02)} 100%{transform:scale(1.2)} }
+  #status { position:absolute; top:16px; left:16px; font-size:13px; color:#9aa; opacity:.5; }
+</style>
+</head>
+<body>
+  <div id="freehit">FREE HIT</div>
+  <div id="bar">
+    <div class="seg accent">
+      <div class="label">CricPulse</div>
+      <div class="big score" id="score">0/0</div>
+      <div class="overs" id="overs">0.0 ov</div>
+    </div>
+    <div class="seg">
+      <div class="label">Batting</div>
+      <div class="bat-row">
+        <div class="bat"><span class="nm" id="s-nm">—</span> <span class="dot" id="s-dot">●</span><div class="rb" id="s-rb"></div></div>
+        <div class="bat"><span class="nm" id="n-nm">—</span><div class="rb" id="n-rb"></div></div>
+      </div>
+    </div>
+    <div class="seg alt bowl">
+      <div class="label">Bowler</div>
+      <div class="nm" id="b-nm">—</div>
+      <div class="fig" id="b-fig"></div>
+      <div id="chase"></div>
+    </div>
+    <div class="seg alt">
+      <div class="label">This over</div>
+      <div id="thisover"></div>
+      <div class="overs" id="crr"></div>
+    </div>
+  </div>
+  <div id="flash"><div class="txt" id="flash-txt">FOUR</div></div>
+  <div id="status"></div>
+
+  <script src="render.js"></script>
+  <script src="demo-states.js"></script>
+  <script>
+  (function () {
+    const $ = (id) => document.getElementById(id);
+    const bar = $('bar');
+    let prev = null;
+
+    function ballClass(sym) {
+      if (sym === '4') return 'ball four';
+      if (sym === '6') return 'ball six';
+      if (sym.includes('W')) return 'ball w';
+      if (/[a-z]/.test(sym)) return 'ball extra'; // wd/nb/b/lb
+      return 'ball';
+    }
+
+    function render(state) {
+      const f = window.CricOverlay.formatScore(state);
+      bar.classList.add('show');
+      $('score').textContent = f.score;
+      $('overs').textContent = f.overs + (f.maxOvers ? ' / ' + f.maxOvers + ' ov' : ' ov');
+      $('crr').textContent = 'CRR ' + f.crr;
+      if (f.striker) { $('s-nm').textContent = f.striker.name; $('s-rb').textContent = f.striker.runs + ' (' + f.striker.balls + ')'; }
+      if (f.nonStriker) { $('n-nm').textContent = f.nonStriker.name; $('n-rb').textContent = f.nonStriker.runs + ' (' + f.nonStriker.balls + ')'; }
+      if (f.bowler) { $('b-nm').textContent = f.bowler.name; $('b-fig').textContent = f.bowler.figures; }
+      $('chase').textContent = f.required ? ('Need ' + f.required.runs + ' off ' + f.required.balls + ' · RRR ' + f.required.rrr) : '';
+      $('freehit').style.display = f.freeHit ? 'block' : 'none';
+
+      const ov = $('thisover'); ov.innerHTML = '';
+      for (const sym of f.thisOver) {
+        const el = document.createElement('div');
+        el.className = ballClass(sym); el.textContent = sym;
+        ov.appendChild(el);
+      }
+
+      // flashes
+      if (prev) {
+        if (state.wickets > prev.wickets) flash('WICKET', '#ef4444');
+        else {
+          const d = state.totalRuns - prev.totalRuns;
+          const lastSym = f.thisOver[f.thisOver.length - 1];
+          if (lastSym === '6') flash('SIX', '#8b5cf6');
+          else if (lastSym === '4') flash('FOUR', '#3b82f6');
+        }
+      }
+      prev = state;
+    }
+
+    let flashTimer = null;
+    function flash(text, color) {
+      const el = $('flash'); const txt = $('flash-txt');
+      txt.textContent = text; txt.style.color = color;
+      el.classList.remove('go'); void el.offsetWidth; el.classList.add('go');
+      clearTimeout(flashTimer);
+      flashTimer = setTimeout(() => el.classList.remove('go'), 1200);
+    }
+
+    // --- mode selection ---
+    const q = new URLSearchParams(location.search);
+    const status = $('status');
+    const token = q.get('token'); // overlayToken
+    const slug = q.get('slug');   // or publicSlug
+
+    if (q.get('demo') === '1' || (!token && !slug)) {
+      status.textContent = 'DEMO MODE';
+      const states = window.CRIC_DEMO_STATES || [];
+      let i = 0;
+      if (states.length) {
+        render(states[0]);
+        setInterval(() => { i = (i + 1) % states.length; if (i === 0) prev = null; render(states[i]); }, 1600);
+      }
+      return;
+    }
+
+    // api defaults to this page's own origin (when served by the backend), so OBS
+    // only needs:  /overlay.html?token=<overlayToken>
+    const api = q.get('api') || ((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host);
+    const url = api.replace(/\/$/, '') + '/ws?role=viewer&' + (token ? 'token=' + token : 'slug=' + slug);
+    function connect() {
+      status.textContent = 'connecting…';
+      const ws = new WebSocket(url);
+      ws.onopen = () => (status.textContent = 'LIVE');
+      ws.onmessage = (ev) => {
+        try { const m = JSON.parse(ev.data); if (m.type === 'state') render(m.state); } catch (e) {}
+      };
+      ws.onclose = () => { status.textContent = 'reconnecting…'; setTimeout(connect, 1500); };
+      ws.onerror = () => ws.close();
+    }
+    connect();
+  })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>CricPulse — Live Scorecard</title>
+<meta name="claude:search" content="A public live cricket scorecard web page for fans. Shows the running score, overs and run rate at the top, then full batting and bowling tables, extras, fall of wickets and this-over balls, updating live over WebSocket. Mobile-first, shareable by link. Opens in a self-updating demo when no match feed is given." />
+<style>
+  :root {
+    --accent: #0E7A3B; --accent2: #16a34a;
+    --bg: #0b100d; --card: #141b16; --line: #243029;
+    --ink: #f2f6f3; --muted: #9db0a5;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: var(--bg); color: var(--ink); font-family: "Inter", "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+  .wrap { max-width: 760px; margin: 0 auto; padding: 16px; }
+  .live { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #ef4444; box-shadow: 0 0 0 0 rgba(239,68,68,.6); animation: pulse 1.6s infinite; }
+  .dot.off { background: #64748b; animation: none; }
+  @keyframes pulse { 0%{box-shadow:0 0 0 0 rgba(239,68,68,.6)} 70%{box-shadow:0 0 0 8px rgba(239,68,68,0)} 100%{box-shadow:0 0 0 0 rgba(239,68,68,0)} }
+  .hero { background: linear-gradient(135deg, var(--accent), var(--accent2)); border-radius: 16px; padding: 20px; margin: 10px 0 16px; }
+  .hero .score { font-size: 52px; font-weight: 900; line-height: 1; }
+  .hero .sub { margin-top: 8px; font-size: 16px; opacity: .95; }
+  .hero .chase { margin-top: 6px; font-size: 14px; opacity: .9; }
+  .badge { display: inline-block; margin-top: 10px; background: rgba(0,0,0,.28); padding: 4px 10px; border-radius: 8px; font-size: 13px; font-weight: 700; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px 14px 6px; margin-bottom: 14px; }
+  .card h3 { font-size: 13px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); margin-bottom: 10px; }
+  table { width: 100%; border-collapse: collapse; font-size: 15px; }
+  th, td { text-align: right; padding: 8px 6px; border-bottom: 1px solid var(--line); }
+  th:first-child, td:first-child { text-align: left; }
+  th { font-size: 12px; color: var(--muted); font-weight: 600; }
+  tr:last-child td { border-bottom: none; }
+  .nm { font-weight: 700; }
+  .out { color: var(--muted); font-size: 12px; font-weight: 400; }
+  .no { color: var(--accent2); font-size: 12px; }
+  .star { color: var(--accent2); font-weight: 900; }
+  .thisover { display: flex; gap: 7px; flex-wrap: wrap; }
+  .ball { min-width: 30px; height: 30px; padding: 0 7px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 800; color: #0b150f; background: #e8efe9; }
+  .ball.four { background: #3b82f6; color: #fff; } .ball.six { background: #8b5cf6; color: #fff; }
+  .ball.w { background: #ef4444; color: #fff; } .ball.extra { background: #f59e0b; color: #241a02; }
+  .extras { color: var(--muted); font-size: 14px; }
+  .foot { text-align: center; color: var(--muted); font-size: 12px; margin: 18px 0 8px; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="live"><span class="dot off" id="dot"></span><span id="status">Connecting…</span></div>
+    <div class="hero">
+      <div class="score" id="score">—</div>
+      <div class="sub" id="sub"></div>
+      <div class="chase" id="chase"></div>
+      <span class="badge" id="badge" style="display:none"></span>
+    </div>
+
+    <div class="card">
+      <h3>This over</h3>
+      <div class="thisover" id="thisover"></div>
+    </div>
+
+    <div class="card">
+      <h3>Batting</h3>
+      <table>
+        <thead><tr><th>Batter</th><th>R</th><th>B</th><th>4s</th><th>6s</th><th>SR</th></tr></thead>
+        <tbody id="batting"></tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <h3>Bowling</h3>
+      <table>
+        <thead><tr><th>Bowler</th><th>O</th><th>M</th><th>R</th><th>W</th><th>Econ</th></tr></thead>
+        <tbody id="bowling"></tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <h3>Extras & fall of wickets</h3>
+      <div class="extras" id="extras"></div>
+      <div class="extras" id="fow" style="margin:8px 0 10px"></div>
+    </div>
+
+    <div class="foot">Powered by CricPulse</div>
+  </div>
+
+  <script src="render.js"></script>
+  <script src="demo-states.js"></script>
+  <script>
+  (function () {
+    const $ = (id) => document.getElementById(id);
+    function ballClass(sym) {
+      if (sym === '4') return 'ball four';
+      if (sym === '6') return 'ball six';
+      if (sym.includes('W')) return 'ball w';
+      if (/[a-z]/.test(sym)) return 'ball extra';
+      return 'ball';
+    }
+    function render(state) {
+      const c = window.CricOverlay.formatFullCard(state);
+      const h = c.header;
+      $('score').textContent = h.score;
+      $('sub').textContent = h.overs + (h.maxOvers ? ' / ' + h.maxOvers + ' overs' : ' overs') + '  ·  CRR ' + h.crr + (h.freeHit ? '  ·  FREE HIT' : '');
+      $('chase').textContent = h.required ? ('Need ' + h.required.runs + ' off ' + h.required.balls + ' · RRR ' + h.required.rrr) : '';
+      const badge = $('badge');
+      if (c.result) { badge.style.display = 'inline-block'; badge.textContent = c.result; } else badge.style.display = 'none';
+
+      const ov = $('thisover'); ov.innerHTML = '';
+      if (h.thisOver.length === 0) ov.innerHTML = '<span class="extras">No balls bowled yet</span>';
+      for (const sym of h.thisOver) {
+        const el = document.createElement('div'); el.className = ballClass(sym); el.textContent = sym; ov.appendChild(el);
+      }
+
+      const bt = $('batting'); bt.innerHTML = '';
+      for (const b of c.batting) {
+        const tr = document.createElement('tr');
+        const status = b.out ? '<div class="out">' + b.howOut + '</div>' : (b.notOut ? '<span class="no"> not out</span>' : '');
+        tr.innerHTML = '<td><span class="nm">' + b.name + (b.onStrike ? ' <span class="star">●</span>' : '') + '</span>' + status + '</td>' +
+          '<td>' + b.runs + '</td><td>' + b.balls + '</td><td>' + b.fours + '</td><td>' + b.sixes + '</td><td>' + b.strikeRate + '</td>';
+        bt.appendChild(tr);
+      }
+
+      const bw = $('bowling'); bw.innerHTML = '';
+      for (const b of c.bowling) {
+        const tr = document.createElement('tr');
+        tr.innerHTML = '<td class="nm">' + b.name + '</td><td>' + b.overs + '</td><td>' + b.maidens + '</td><td>' + b.runs + '</td><td>' + b.wickets + '</td><td>' + b.economy + '</td>';
+        bw.appendChild(tr);
+      }
+
+      const e = c.extras;
+      $('extras').textContent = 'Extras ' + e.total + ' (wd ' + e.wides + ', nb ' + e.noballs + ', b ' + e.byes + ', lb ' + e.legbyes + ')';
+      $('fow').textContent = c.fallOfWickets.length
+        ? 'FoW: ' + c.fallOfWickets.map((f) => f.score + '-' + f.wicket + ' (' + f.batter + ', ' + f.overs + ')').join('  ·  ')
+        : '';
+    }
+    function setLive(on, text) {
+      $('dot').className = 'dot' + (on ? '' : ' off');
+      $('status').textContent = text;
+    }
+
+    const q = new URLSearchParams(location.search);
+    const token = q.get('token'), slug = q.get('slug');
+    if (q.get('demo') === '1' || (!token && !slug)) {
+      setLive(true, 'Demo');
+      const states = window.CRIC_DEMO_STATES || [];
+      let i = 0;
+      if (states.length) { render(states[0]); setInterval(() => { i = (i + 1) % states.length; render(states[i]); }, 1600); }
+      return;
+    }
+    // api defaults to this page's own origin (served by the backend):  /scorecard.html?slug=<publicSlug>
+    const api = q.get('api') || ((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host);
+    const url = api.replace(/\/$/, '') + '/ws?role=viewer&' + (token ? 'token=' + token : 'slug=' + slug);
+    function connect() {
+      setLive(false, 'Connecting…');
+      const ws = new WebSocket(url);
+      ws.onopen = () => setLive(true, 'Live');
+      ws.onmessage = (ev) => { try { const m = JSON.parse(ev.data); if (m.type === 'state') render(m.state); } catch (e) {} };
+      ws.onclose = () => { setLive(false, 'Reconnecting…'); setTimeout(connect, 1500); };
+      ws.onerror = () => ws.close();
+    }
+    connect();
+  })();
+  </script>
+</body>
+</html>

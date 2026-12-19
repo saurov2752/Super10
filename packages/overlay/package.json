@@ -1,0 +1,1 @@
+{"name":"@cricpulse/overlay","version":"0.1.0","type":"commonjs","scripts":{"test":"node --experimental-strip-types test/render.test.mjs"}}

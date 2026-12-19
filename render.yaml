@@ -1,0 +1,9 @@
+# Render Blueprint. On Render: New → Blueprint → pick this repo → Apply.
+services:
+  - type: web
+    name: cricpulse
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /health
+    autoDeploy: true
