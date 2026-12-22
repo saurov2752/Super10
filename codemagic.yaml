@@ -1,0 +1,18 @@
+workflows:
+  android:
+    name: Super10 Android APK
+    instance_type: linux_x2
+    max_build_duration: 60
+    environment:
+      flutter: stable
+    scripts:
+      - name: Generate Android platform folder
+        script: cd app && flutter create . --platforms=android
+      - name: Get Flutter packages
+        script: cd app && flutter pub get
+      - name: Analyze (non-blocking)
+        script: cd app && flutter analyze || true
+      - name: Build debug APK
+        script: cd app && flutter build apk --debug
+    artifacts:
+      - app/build/**/outputs/**/*.apk
