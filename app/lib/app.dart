@@ -6,7 +6,7 @@ import 'data/models.dart';
 import 'theme/app_theme.dart';
 import 'features/auth/auth_controller.dart';
 import 'features/auth/login_screen.dart';
-import 'features/home/home_screen.dart';
+import 'features/shell/main_shell.dart';
 import 'features/teams/teams_screen.dart';
 import 'features/match_setup/match_setup_screen.dart';
 import 'features/scoring/match_screen.dart';
@@ -37,7 +37,7 @@ class _CricPulseAppState extends State<CricPulseApp> {
       },
       routes: [
         GoRoute(path: '/login', builder: (c, s) => const LoginScreen()),
-        GoRoute(path: '/home', builder: (c, s) => const HomeScreen()),
+        GoRoute(path: '/home', builder: (c, s) => const MainShell()),
         GoRoute(path: '/teams', builder: (c, s) => const TeamsScreen()),
         GoRoute(path: '/match/new', builder: (c, s) => const MatchSetupScreen()),
         GoRoute(

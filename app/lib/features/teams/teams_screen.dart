@@ -3,12 +3,15 @@ import 'package:provider/provider.dart';
 
 import '../../data/models.dart';
 import '../../data/team_repository.dart';
+import '../../l10n/app_lang.dart';
 
 class TeamsScreen extends StatelessWidget {
   const TeamsScreen({super.key});
 
   Future<void> _addTeam(BuildContext context) async {
-    final name = await _promptText(context, 'New team', 'Team name');
+    final l = context.read<LocaleController>();
+    final name = await _promptText(
+        context, l.t('New team', 'নতুন দল'), l.t('Team name', 'দলের নাম'));
     if (name != null && name.trim().isNotEmpty) {
       await context.read<TeamRepository>().createTeam(name);
     }
@@ -17,19 +20,50 @@ class TeamsScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final repo = context.watch<TeamRepository>();
+    final l = context.watch<LocaleController>();
     return Scaffold(
-      appBar: AppBar(title: const Text('Teams & players')),
+      appBar: AppBar(title: Text(l.t('Teams & players', 'দল ও খেলোয়াড়'))),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: () => _addTeam(context),
         icon: const Icon(Icons.add),
-        label: const Text('Team'),
+        label: Text(l.t('Team', 'দল')),
       ),
       body: repo.teams.isEmpty
-          ? const Center(child: Text('No teams yet. Add one to begin.'))
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(32),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.groups_2_outlined,
+                        size: 72,
+                        color: Theme.of(context)
+                            .colorScheme
+                            .primary
+                            .withOpacity(0.5)),
+                    const SizedBox(height: 16),
+                    Text(l.t('No teams yet', 'এখনো কোনো দল নেই'),
+                        style: Theme.of(context).textTheme.titleMedium),
+                    const SizedBox(height: 6),
+                    Text(
+                      l.t('Add a team and its players to start scoring matches.',
+                          'ম্যাচ স্কোর করতে একটি দল ও তার খেলোয়াড় যোগ করুন।'),
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: 18),
+                    FilledButton.icon(
+                      onPressed: () => _addTeam(context),
+                      icon: const Icon(Icons.add),
+                      label: Text(l.t('Add team', 'দল যোগ করুন')),
+                    ),
+                  ],
+                ),
+              ),
+            )
           : ListView(
               children: [
-                for (final team in repo.teams)
-                  _TeamCard(team: team),
+                for (final team in repo.teams) _TeamCard(team: team),
                 const SizedBox(height: 80),
               ],
             ),
