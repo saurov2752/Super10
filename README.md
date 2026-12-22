@@ -22,8 +22,9 @@ app/                             # Steps 2–3 — Flutter app shell, match setu
 | 8 | Overlay renderer (browser source) | ✅ built + tested + rendered here |
 | 9 | Public scorecard web page | ✅ built + tested + rendered here |
 | 7 | App ↔ backend live sync | ✅ written + protocol verified here |
-| — | Deploy setup (Render, one service) | ✅ prepared + verified locally — see DEPLOY.md |
-| 4 | Polished scoring screen | ⏳ next candidates |
+| — | Deploy setup (Render, one service) | ✅ live at cricpulse-hqz0.onrender.com |
+| — | APK build (Codemagic CI) | ✅ built + installable |
+| 4 | Polished scoring screen | ✅ modifier pad, this-over strip, extras-with-runs |
 | 11 | Store assets + closed testing + ship | ⏳ |
 
 ## The one-engine design

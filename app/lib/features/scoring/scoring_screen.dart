@@ -9,8 +9,10 @@ import '../auth/auth_controller.dart';
 import '../../engine/engine.dart' as eng;
 import '../../engine/models.dart';
 
-// NOTE: This is a functional *basic* scoring screen that proves the engine
-// wiring end-to-end. The polished one-handed scoring pad is Step 4.
+// Step 4 — polished scoring screen.
+// Input model: an optional "extra" modifier (WD/NB/B/LB) arms the next run tap, so
+// one or two taps score any delivery, including extras with runs. The engine stays
+// authoritative; every applied delivery is mirrored to the backend (overlay + scorecard).
 class ScoringScreen extends StatefulWidget {
   final MatchSetup setup;
   const ScoringScreen({super.key, required this.setup});
@@ -19,11 +21,16 @@ class ScoringScreen extends StatefulWidget {
   State<ScoringScreen> createState() => _ScoringScreenState();
 }
 
+// which extra modifier is armed for the next run tap
+enum _Mod { runs, wide, noball, bye, legbye }
+
 class _ScoringScreenState extends State<ScoringScreen> {
   late InningsState state;
   late final Map<String, String> _names;
   late final InningsConfig _config;
   late final InningsOpen _open;
+
+  _Mod _mod = _Mod.runs;
 
   LiveSync? _sync;
   CreatedMatch? _created;
@@ -54,8 +61,6 @@ class _ScoringScreenState extends State<ScoringScreen> {
     if (BackendConfig.enabled) _goLive();
   }
 
-  // Best-effort: register the match on the backend and start mirroring deliveries.
-  // Any failure leaves the app scoring locally/offline.
   Future<void> _goLive() async {
     final user = context.read<AuthController>().user;
     if (user == null) return;
@@ -96,9 +101,10 @@ class _ScoringScreenState extends State<ScoringScreen> {
         .toList();
   }
 
+  // ---- applying deliveries ----
+
   Future<void> _apply(Delivery d) async {
     var delivery = d;
-    // first ball of a new over needs a bowler
     if (state.needNewBowler && delivery.bowlerId == null) {
       final b = await _pickBowler();
       if (b == null) return;
@@ -112,8 +118,11 @@ class _ScoringScreenState extends State<ScoringScreen> {
       }
       return;
     }
-    setState(() => state = r.state);
-    _sync?.sendBall(delivery); // mirror to backend → overlay + scorecard
+    setState(() {
+      state = r.state;
+      _mod = _Mod.runs;
+    });
+    _sync?.sendBall(delivery);
     if (state.status != InningsResultKind.inProgress && mounted) {
       _showInningsOver();
     }
@@ -127,15 +136,24 @@ class _ScoringScreenState extends State<ScoringScreen> {
         bowlerId: bowlerId,
       );
 
-  Future<void> _runs(int r) => _apply(Delivery(outcome: Outcome.runs, runs: r));
-  Future<void> _wide() => _apply(const Delivery(outcome: Outcome.wide, runs: 1));
-  Future<void> _noball() =>
-      _apply(const Delivery(outcome: Outcome.noball, runs: 0));
-  Future<void> _bye() => _apply(const Delivery(outcome: Outcome.bye, runs: 1));
-  Future<void> _legbye() =>
-      _apply(const Delivery(outcome: Outcome.legbye, runs: 1));
+  // a number was tapped on the pad, with the armed modifier
+  Future<void> _num(int n) {
+    switch (_mod) {
+      case _Mod.runs:
+        return _apply(Delivery(outcome: Outcome.runs, runs: n));
+      case _Mod.wide:
+        return _apply(Delivery(outcome: Outcome.wide, runs: 1 + n)); // n extra run(s)
+      case _Mod.noball:
+        return _apply(Delivery(outcome: Outcome.noball, runs: n)); // n off the bat
+      case _Mod.bye:
+        return _apply(Delivery(outcome: Outcome.bye, runs: n));
+      case _Mod.legbye:
+        return _apply(Delivery(outcome: Outcome.legbye, runs: n));
+    }
+  }
 
   Future<void> _wicket() async {
+    setState(() => _mod = _Mod.runs);
     final type = await _pickWicketType();
     if (type == null) return;
     String? newBatter;
@@ -156,16 +174,18 @@ class _ScoringScreenState extends State<ScoringScreen> {
   Future<void> _undo() async {
     final r = eng.undo(state);
     if (r.ok) {
-      setState(() => state = r.state);
+      setState(() {
+        state = r.state;
+        _mod = _Mod.runs;
+      });
       _sync?.sendUndo();
     }
   }
 
+  // ---- UI ----
+
   @override
   Widget build(BuildContext context) {
-    final striker = state.batters.where((b) => b.playerId == state.strikerId);
-    final nonStriker =
-        state.batters.where((b) => b.playerId == state.nonStrikerId);
     return Scaffold(
       appBar: AppBar(
         title: Text('${widget.setup.battingFirst.name} batting'),
@@ -177,84 +197,208 @@ class _ScoringScreenState extends State<ScoringScreen> {
               onPressed: _showShare,
               icon: const Icon(Icons.share),
             ),
-          IconButton(onPressed: _undo, icon: const Icon(Icons.undo)),
         ],
       ),
       body: Column(
         children: [
           _scoreHeader(),
-          const Divider(height: 1),
-          Expanded(
-            child: ListView(
-              padding: const EdgeInsets.all(12),
-              children: [
-                _batterRow(striker.isEmpty ? null : striker.first, true),
-                _batterRow(nonStriker.isEmpty ? null : nonStriker.first, false),
-                const SizedBox(height: 8),
-                _bowlerRow(),
-                const SizedBox(height: 8),
-                _thisOver(),
-              ],
-            ),
-          ),
+          _batsmenBar(),
+          _bowlerBar(),
+          _thisOver(),
+          const Spacer(),
           _pad(),
         ],
       ),
     );
   }
 
+  Widget _liveChip() {
+    final (label, color) = switch (_live) {
+      LiveStatus.live => ('LIVE', Colors.redAccent),
+      LiveStatus.connecting => ('SYNC', Colors.orange),
+      LiveStatus.offline => ('OFF', Colors.grey),
+    };
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(Icons.circle, size: 10, color: color),
+          const SizedBox(width: 5),
+          Text(label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+        ]),
+      ),
+    );
+  }
+
   Widget _scoreHeader() {
+    final cs = Theme.of(context).colorScheme;
     final rr = eng.runRate(state);
+    final rrr = eng.requiredRunRate(state);
+    final target = state.config.target;
     return Container(
       width: double.infinity,
-      color: Theme.of(context).colorScheme.primaryContainer,
-      padding: const EdgeInsets.all(16),
+      color: cs.primaryContainer,
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
       child: Column(
         children: [
-          Text('${state.totalRuns}/${state.wickets}',
-              style: Theme.of(context).textTheme.displaySmall),
-          const SizedBox(height: 4),
-          Text('${eng.oversDisplay(state)} / ${state.config.maxOvers} ov   •   CRR $rr'
-              '${state.freeHit ? "   •   FREE HIT" : ""}'),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Text('${state.totalRuns}/${state.wickets}',
+                  style: Theme.of(context)
+                      .textTheme
+                      .displaySmall
+                      ?.copyWith(fontWeight: FontWeight.w800)),
+              const SizedBox(width: 10),
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text('${eng.oversDisplay(state)} / ${state.config.maxOvers} ov',
+                    style: Theme.of(context).textTheme.titleMedium),
+              ),
+            ],
+          ),
+          const SizedBox(height: 2),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Text('CRR $rr'),
+              if (target != null && rrr != null) ...[
+                const Text('   •   '),
+                Text('Need ${target - state.totalRuns} off '
+                    '${state.config.maxOvers * 6 - state.legalBalls} · RRR $rrr'),
+              ],
+              if (state.freeHit) ...[
+                const SizedBox(width: 10),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  decoration: BoxDecoration(
+                      color: const Color(0xFFF59E0B),
+                      borderRadius: BorderRadius.circular(6)),
+                  child: const Text('FREE HIT',
+                      style: TextStyle(
+                          color: Color(0xFF241A02),
+                          fontWeight: FontWeight.bold,
+                          fontSize: 12)),
+                ),
+              ],
+            ],
+          ),
         ],
       ),
     );
   }
 
-  Widget _batterRow(BatterCard? b, bool onStrike) {
-    if (b == null) return const SizedBox.shrink();
-    return ListTile(
-      dense: true,
-      leading: Icon(onStrike ? Icons.sports_cricket : Icons.person_outline),
-      title: Text('${b.name}${onStrike ? "  *" : ""}'),
-      trailing: Text('${b.runs} (${b.balls})   4s ${b.fours}  6s ${b.sixes}'),
+  Widget _batsmenBar() {
+    final striker = _batter(state.strikerId);
+    final non = _batter(state.nonStrikerId);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+      child: Column(
+        children: [
+          _batterRow(striker, true),
+          const SizedBox(height: 4),
+          _batterRow(non, false),
+        ],
+      ),
     );
   }
 
-  Widget _bowlerRow() {
+  BatterCard? _batter(String id) {
+    for (final b in state.batters) {
+      if (b.playerId == id) return b;
+    }
+    return null;
+  }
+
+  Widget _batterRow(BatterCard? b, bool onStrike) {
+    if (b == null) return const SizedBox(height: 24);
+    final style = TextStyle(
+        fontWeight: onStrike ? FontWeight.w700 : FontWeight.w400,
+        fontSize: 16);
+    return Row(
+      children: [
+        SizedBox(
+          width: 18,
+          child: onStrike
+              ? Icon(Icons.sports_cricket,
+                  size: 16, color: Theme.of(context).colorScheme.primary)
+              : const SizedBox.shrink(),
+        ),
+        Expanded(child: Text(b.name, style: style)),
+        Text('${b.runs} (${b.balls})', style: style),
+        const SizedBox(width: 14),
+        SizedBox(
+          width: 86,
+          child: Text('4s ${b.fours}  6s ${b.sixes}',
+              textAlign: TextAlign.right,
+              style: Theme.of(context).textTheme.bodySmall),
+        ),
+      ],
+    );
+  }
+
+  Widget _bowlerBar() {
     final w = state.bowlers.where((x) => x.playerId == state.bowlerId);
     if (w.isEmpty) return const SizedBox.shrink();
     final b = w.first;
-    return ListTile(
-      dense: true,
-      leading: const Icon(Icons.sports_baseball_outlined),
-      title: Text(b.name),
-      trailing: Text(
-          '${b.legalBalls ~/ 6}.${b.legalBalls % 6}-${b.maidens}-${b.runs}-${b.wickets}'),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+      child: Row(
+        children: [
+          const SizedBox(width: 18, child: Icon(Icons.sports_baseball_outlined, size: 16)),
+          Expanded(child: Text(b.name, style: const TextStyle(fontWeight: FontWeight.w600))),
+          Text('${b.legalBalls ~/ 6}.${b.legalBalls % 6}-${b.maidens}-${b.runs}-${b.wickets}'),
+        ],
+      ),
     );
   }
 
   Widget _thisOver() {
-    final tail = state.deliveries.length > 8
-        ? state.deliveries.sublist(state.deliveries.length - 8)
-        : state.deliveries;
-    return Wrap(
-      spacing: 6,
-      children: [
-        for (final d in tail)
-          Chip(label: Text(_symbol(d)), visualDensity: VisualDensity.compact),
-      ],
+    final syms = _currentOverSymbols();
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+      padding: const EdgeInsets.all(8),
+      decoration: BoxDecoration(
+        border: Border.all(color: Theme.of(context).dividerColor),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        children: [
+          Text('This over', style: Theme.of(context).textTheme.labelMedium),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                if (syms.isEmpty)
+                  Text('—', style: Theme.of(context).textTheme.bodySmall),
+                for (final s in syms) _ballChip(s),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
+  }
+
+  List<String> _currentOverSymbols() {
+    final L = state.legalBalls;
+    final target = L > 0 && L % 6 == 0 ? 6 : L % 6;
+    if (target == 0) return [];
+    final out = <String>[];
+    var legal = 0;
+    for (var i = state.deliveries.length - 1; i >= 0; i--) {
+      final d = state.deliveries[i];
+      final isLegal = d.outcome == Outcome.runs ||
+          d.outcome == Outcome.bye ||
+          d.outcome == Outcome.legbye;
+      out.insert(0, _symbol(d));
+      if (isLegal) legal++;
+      if (legal == target) break;
+    }
+    return out;
   }
 
   String _symbol(Delivery d) {
@@ -273,34 +417,57 @@ class _ScoringScreenState extends State<ScoringScreen> {
     }
   }
 
+  Widget _ballChip(String s) {
+    Color bg = const Color(0xFFE8EFE9);
+    Color fg = const Color(0xFF0B150F);
+    if (s == '4') {
+      bg = const Color(0xFF3B82F6);
+      fg = Colors.white;
+    } else if (s == '6') {
+      bg = const Color(0xFF8B5CF6);
+      fg = Colors.white;
+    } else if (s.contains('W')) {
+      bg = const Color(0xFFEF4444);
+      fg = Colors.white;
+    } else if (RegExp(r'[a-z]').hasMatch(s)) {
+      bg = const Color(0xFFF59E0B);
+      fg = const Color(0xFF241A02);
+    }
+    return Container(
+      constraints: const BoxConstraints(minWidth: 30),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+      decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(16)),
+      child: Text(s,
+          textAlign: TextAlign.center,
+          style: TextStyle(color: fg, fontWeight: FontWeight.w800, fontSize: 13)),
+    );
+  }
+
+  // ---- the scoring pad ----
+
   Widget _pad() {
     final done = state.status != InningsResultKind.inProgress;
     return SafeArea(
       top: false,
-      child: Padding(
-        padding: const EdgeInsets.all(8),
-        child: AbsorbPointer(
-          absorbing: done,
-          child: Opacity(
-            opacity: done ? 0.4 : 1,
+      child: AbsorbPointer(
+        absorbing: done,
+        child: Opacity(
+          opacity: done ? 0.4 : 1,
+          child: Padding(
+            padding: const EdgeInsets.all(8),
             child: Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Row(children: [
-                  for (final r in [0, 1, 2, 3])
-                    _btn('$r', () => _runs(r)),
-                ]),
-                Row(children: [
-                  _btn('4', () => _runs(4)),
-                  _btn('6', () => _runs(6)),
-                  _btn('Wd', _wide),
-                  _btn('Nb', _noball),
-                ]),
-                Row(children: [
-                  _btn('B', _bye),
-                  _btn('Lb', _legbye),
-                  _btn('OUT', _wicket, danger: true),
-                  _btn('Undo', _undo),
-                ]),
+                _modRow(),
+                const SizedBox(height: 6),
+                _numRow([0, 1, 2, 3]),
+                _numRow([4, 5, 6]),
+                Row(
+                  children: [
+                    _actionBtn('OUT', _wicket, danger: true),
+                    _actionBtn('Undo', _undo, icon: Icons.undo),
+                  ],
+                ),
               ],
             ),
           ),
@@ -309,32 +476,106 @@ class _ScoringScreenState extends State<ScoringScreen> {
     );
   }
 
-  Widget _btn(String label, VoidCallback onTap, {bool danger = false}) {
+  Widget _modRow() {
+    Widget chip(String label, _Mod m) {
+      final active = _mod == m;
+      final cs = Theme.of(context).colorScheme;
+      return Expanded(
+        child: Padding(
+          padding: const EdgeInsets.all(3),
+          child: SizedBox(
+            height: 44,
+            child: OutlinedButton(
+              onPressed: () => setState(() => _mod = active ? _Mod.runs : m),
+              style: OutlinedButton.styleFrom(
+                backgroundColor: active ? cs.secondaryContainer : null,
+                side: BorderSide(
+                    color: active ? cs.secondary : cs.outlineVariant,
+                    width: active ? 2 : 1),
+              ),
+              child: Text(label,
+                  style: TextStyle(
+                      fontWeight: active ? FontWeight.w800 : FontWeight.w500)),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Row(children: [
+      chip('WD', _Mod.wide),
+      chip('NB', _Mod.noball),
+      chip('BYE', _Mod.bye),
+      chip('LB', _Mod.legbye),
+    ]);
+  }
+
+  Widget _numRow(List<int> nums) {
+    return Row(
+      children: [
+        for (final n in nums) _numBtn(n),
+      ],
+    );
+  }
+
+  Widget _numBtn(int n) {
+    final isBoundary = n == 4 || n == 6;
+    final cs = Theme.of(context).colorScheme;
     return Expanded(
       child: Padding(
-        padding: const EdgeInsets.all(4),
+        padding: const EdgeInsets.all(3),
         child: SizedBox(
-          height: 56,
-          child: danger
-              ? FilledButton.tonal(
-                  onPressed: onTap,
-                  style: FilledButton.styleFrom(
-                      backgroundColor:
-                          Theme.of(context).colorScheme.errorContainer),
-                  child: Text(label))
-              : FilledButton.tonal(onPressed: onTap, child: Text(label)),
+          height: 66,
+          child: FilledButton.tonal(
+            onPressed: () => _num(n),
+            style: FilledButton.styleFrom(
+              backgroundColor: isBoundary ? cs.primary : null,
+              foregroundColor: isBoundary ? cs.onPrimary : null,
+            ),
+            child: Text('$n',
+                style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
+          ),
         ),
       ),
     );
   }
 
+  Widget _actionBtn(String label, VoidCallback onTap,
+      {bool danger = false, IconData? icon}) {
+    final cs = Theme.of(context).colorScheme;
+    return Expanded(
+      child: Padding(
+        padding: const EdgeInsets.all(3),
+        child: SizedBox(
+          height: 52,
+          child: FilledButton.tonal(
+            onPressed: onTap,
+            style: FilledButton.styleFrom(
+              backgroundColor: danger ? cs.errorContainer : null,
+              foregroundColor: danger ? cs.onErrorContainer : null,
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                if (icon != null) ...[Icon(icon, size: 18), const SizedBox(width: 6)],
+                Text(label,
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ---- pickers & dialogs ----
+
   Future<String?> _pickBowler() => _pickFrom(
       'Select bowler',
       state.config.bowlers.map((p) => (p.id, p.name)).toList());
 
-  Future<String?> _pickNewBatter() => _pickFrom(
-      'New batter',
-      _yetToBat.map((id) => (id, _n(id))).toList());
+  Future<String?> _pickNewBatter() =>
+      _pickFrom('New batter', _yetToBat.map((id) => (id, _n(id))).toList());
 
   Future<WicketType?> _pickWicketType() {
     return showDialog<WicketType>(
@@ -368,26 +609,6 @@ class _ScoringScreenState extends State<ScoringScreen> {
     );
   }
 
-  Widget _liveChip() {
-    final (label, color) = switch (_live) {
-      LiveStatus.live => ('LIVE', Colors.redAccent),
-      LiveStatus.connecting => ('SYNC', Colors.orange),
-      LiveStatus.offline => ('OFF', Colors.grey),
-    };
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 6),
-        child: Row(mainAxisSize: MainAxisSize.min, children: [
-          Icon(Icons.circle, size: 10, color: color),
-          const SizedBox(width: 5),
-          Text(label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-        ]),
-      ),
-    );
-  }
-
-  // The backend serves overlay.html / scorecard.html from its own origin, so the
-  // shareable links are just the backend URL + the token/slug (no api param needed).
   String? get _overlayUrl {
     final c = _created;
     if (c == null) return null;
@@ -419,14 +640,12 @@ class _ScoringScreenState extends State<ScoringScreen> {
             const Text('OBS browser source (overlay):',
                 style: TextStyle(fontWeight: FontWeight.bold)),
             const SizedBox(height: 4),
-            SelectableText(_overlayUrl ??
-                'overlayToken: ${c.overlayToken}\n(set CRIC_OVERLAY to your overlay.html URL for a full link)'),
+            SelectableText(_overlayUrl ?? 'overlayToken: ${c.overlayToken}'),
             const SizedBox(height: 14),
             const Text('Public scorecard link:',
                 style: TextStyle(fontWeight: FontWeight.bold)),
             const SizedBox(height: 4),
-            SelectableText(_scorecardUrl ??
-                'slug: ${c.publicSlug}\n(set CRIC_SCORECARD to your scorecard.html URL for a full link)'),
+            SelectableText(_scorecardUrl ?? 'slug: ${c.publicSlug}'),
           ],
         ),
         actions: [
@@ -449,8 +668,7 @@ class _ScoringScreenState extends State<ScoringScreen> {
         content: Text(
             'Final: ${state.totalRuns}/${state.wickets} in ${eng.oversDisplay(state)} overs'),
         actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx), child: const Text('OK')),
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK')),
         ],
       ),
     );
