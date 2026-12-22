@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../data/models.dart';
@@ -31,6 +34,14 @@ class _ScoringScreenState extends State<ScoringScreen> {
   late final InningsOpen _open;
 
   _Mod _mod = _Mod.runs;
+
+  final List<String> _commentary = [];
+
+  // transient boundary / wicket flash
+  String? _flashText;
+  Color _flashColor = Colors.transparent;
+  bool _flashOn = false;
+  Timer? _flashTimer;
 
   LiveSync? _sync;
   CreatedMatch? _created;
@@ -87,6 +98,7 @@ class _ScoringScreenState extends State<ScoringScreen> {
 
   @override
   void dispose() {
+    _flashTimer?.cancel();
     _sync?.dispose();
     super.dispose();
   }
@@ -110,6 +122,7 @@ class _ScoringScreenState extends State<ScoringScreen> {
       if (b == null) return;
       delivery = _withBowler(delivery, b);
     }
+    final pre = state;
     final r = eng.scoreBall(state, delivery);
     if (!r.ok) {
       if (mounted) {
@@ -118,14 +131,80 @@ class _ScoringScreenState extends State<ScoringScreen> {
       }
       return;
     }
+    final line = _commentaryLine(pre, r.state, delivery);
     setState(() {
       state = r.state;
       _mod = _Mod.runs;
+      _commentary.add(line);
     });
+    _feedback(delivery);
     _sync?.sendBall(delivery);
     if (state.status != InningsResultKind.inProgress && mounted) {
       _showInningsOver();
     }
+  }
+
+  // haptics + a transient FOUR / SIX / WICKET flash
+  void _feedback(Delivery d) {
+    if (d.wicket != null) {
+      HapticFeedback.heavyImpact();
+      _flash('WICKET', const Color(0xFFEF4444));
+    } else if (d.outcome == Outcome.runs && d.runs == 6) {
+      HapticFeedback.mediumImpact();
+      _flash('SIX', const Color(0xFF8B5CF6));
+    } else if (d.outcome == Outcome.runs && d.runs == 4) {
+      HapticFeedback.mediumImpact();
+      _flash('FOUR', const Color(0xFF3B82F6));
+    } else {
+      HapticFeedback.lightImpact();
+    }
+  }
+
+  void _flash(String text, Color color) {
+    _flashTimer?.cancel();
+    setState(() {
+      _flashText = text;
+      _flashColor = color;
+      _flashOn = true;
+    });
+    _flashTimer = Timer(const Duration(milliseconds: 1000), () {
+      if (mounted) setState(() => _flashOn = false);
+    });
+  }
+
+  String _commentaryLine(InningsState pre, InningsState post, Delivery d) {
+    final over = eng.oversDisplay(post);
+    final bowler = _n(pre.bowlerId);
+    final striker = _n(pre.strikerId);
+    String desc;
+    if (d.wicket != null) {
+      desc = 'OUT (${d.wicket!.type.name})';
+    } else {
+      switch (d.outcome) {
+        case Outcome.runs:
+          desc = d.runs == 0
+              ? 'no run'
+              : d.runs == 4
+                  ? 'FOUR'
+                  : d.runs == 6
+                      ? 'SIX'
+                      : '${d.runs} run${d.runs > 1 ? 's' : ''}';
+          break;
+        case Outcome.wide:
+          desc = 'wide${d.runs > 1 ? ' +${d.runs - 1}' : ''}';
+          break;
+        case Outcome.noball:
+          desc = 'no-ball${d.runs > 0 ? ' +${d.runs}' : ''}';
+          break;
+        case Outcome.bye:
+          desc = '${d.runs} bye${d.runs > 1 ? 's' : ''}';
+          break;
+        case Outcome.legbye:
+          desc = '${d.runs} leg-bye${d.runs > 1 ? 's' : ''}';
+          break;
+      }
+    }
+    return '$over   $bowler to $striker: $desc';
   }
 
   Delivery _withBowler(Delivery d, String bowlerId) => Delivery(
@@ -177,6 +256,7 @@ class _ScoringScreenState extends State<ScoringScreen> {
       setState(() {
         state = r.state;
         _mod = _Mod.runs;
+        if (_commentary.isNotEmpty) _commentary.removeLast();
       });
       _sync?.sendUndo();
     }
@@ -199,14 +279,20 @@ class _ScoringScreenState extends State<ScoringScreen> {
             ),
         ],
       ),
-      body: Column(
+      body: Stack(
         children: [
-          _scoreHeader(),
-          _batsmenBar(),
-          _bowlerBar(),
-          _thisOver(),
-          const Spacer(),
-          _pad(),
+          Column(
+            children: [
+              _scoreHeader(),
+              _batsmenBar(),
+              _bowlerBar(),
+              _partnershipBar(),
+              _thisOver(),
+              Expanded(child: _commentaryFeed()),
+              _pad(),
+            ],
+          ),
+          _flashOverlay(),
         ],
       ),
     );
@@ -350,6 +436,80 @@ class _ScoringScreenState extends State<ScoringScreen> {
           Expanded(child: Text(b.name, style: const TextStyle(fontWeight: FontWeight.w600))),
           Text('${b.legalBalls ~/ 6}.${b.legalBalls % 6}-${b.maidens}-${b.runs}-${b.wickets}'),
         ],
+      ),
+    );
+  }
+
+  int get _lastWicketScore =>
+      state.fallOfWickets.isEmpty ? 0 : state.fallOfWickets.last.score;
+
+  int get _lastWicketBalls {
+    if (state.fallOfWickets.isEmpty) return 0;
+    final parts = state.fallOfWickets.last.overs.split('.');
+    return int.parse(parts[0]) * 6 + int.parse(parts[1]);
+  }
+
+  Widget _partnershipBar() {
+    final pr = state.totalRuns - _lastWicketScore;
+    final pb = state.legalBalls - _lastWicketBalls;
+    final last = state.fallOfWickets.isEmpty ? null : state.fallOfWickets.last;
+    final small = Theme.of(context).textTheme.bodySmall;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+      child: Row(
+        children: [
+          Text('Partnership: $pr ($pb)', style: small),
+          const Spacer(),
+          if (last != null)
+            Text('Last wkt: ${_n(last.batterOutId)} ${last.score}-${last.wicketNumber}',
+                style: small),
+        ],
+      ),
+    );
+  }
+
+  Widget _commentaryFeed() {
+    if (_commentary.isEmpty) {
+      return Center(
+        child: Text('Ball-by-ball commentary appears here',
+            style: Theme.of(context).textTheme.bodySmall),
+      );
+    }
+    final lines = _commentary.reversed.toList();
+    return ListView.separated(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+      itemCount: lines.length,
+      separatorBuilder: (_, __) => const Divider(height: 1),
+      itemBuilder: (_, i) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: Text(lines[i], style: Theme.of(context).textTheme.bodyMedium),
+      ),
+    );
+  }
+
+  Widget _flashOverlay() {
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: AnimatedOpacity(
+          opacity: _flashOn ? 1 : 0,
+          duration: const Duration(milliseconds: 180),
+          child: Center(
+            child: AnimatedScale(
+              scale: _flashOn ? 1 : 0.7,
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutBack,
+              child: Text(
+                _flashText ?? '',
+                style: TextStyle(
+                  fontSize: 72,
+                  fontWeight: FontWeight.w900,
+                  color: _flashColor,
+                  shadows: const [Shadow(blurRadius: 24, color: Colors.black38)],
+                ),
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
