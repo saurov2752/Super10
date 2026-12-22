@@ -9,7 +9,7 @@ import 'features/auth/login_screen.dart';
 import 'features/home/home_screen.dart';
 import 'features/teams/teams_screen.dart';
 import 'features/match_setup/match_setup_screen.dart';
-import 'features/scoring/scoring_screen.dart';
+import 'features/scoring/match_screen.dart';
 
 class CricPulseApp extends StatefulWidget {
   const CricPulseApp({super.key});
@@ -42,7 +42,7 @@ class _CricPulseAppState extends State<CricPulseApp> {
         GoRoute(path: '/match/new', builder: (c, s) => const MatchSetupScreen()),
         GoRoute(
           path: '/score',
-          builder: (c, s) => ScoringScreen(setup: s.extra as MatchSetup),
+          builder: (c, s) => MatchScreen(setup: s.extra as MatchSetup),
         ),
       ],
     );

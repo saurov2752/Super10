@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
-import '../../data/models.dart';
 import '../../data/api_client.dart';
 import '../../data/backend_config.dart';
 import '../../data/live_sync.dart';
@@ -17,8 +16,19 @@ import '../../engine/models.dart';
 // one or two taps score any delivery, including extras with runs. The engine stays
 // authoritative; every applied delivery is mirrored to the backend (overlay + scorecard).
 class ScoringScreen extends StatefulWidget {
-  final MatchSetup setup;
-  const ScoringScreen({super.key, required this.setup});
+  final InningsConfig config;
+  final InningsOpen open;
+  final int inningsNumber; // 1 or 2
+  final String battingTeamName;
+  final void Function(InningsState finalState) onComplete;
+  const ScoringScreen({
+    super.key,
+    required this.config,
+    required this.open,
+    required this.inningsNumber,
+    required this.battingTeamName,
+    required this.onComplete,
+  });
 
   @override
   State<ScoringScreen> createState() => _ScoringScreenState();
@@ -50,24 +60,12 @@ class _ScoringScreenState extends State<ScoringScreen> {
   @override
   void initState() {
     super.initState();
-    final s = widget.setup;
-    final batting = s.battingFirst;
-    final bowling = s.bowlingFirst;
+    _config = widget.config;
+    _open = widget.open;
     _names = {
-      for (final p in batting.players) p.id: p.name,
-      for (final p in bowling.players) p.id: p.name,
+      for (final p in _config.battingOrder) p.id: p.name,
+      for (final p in _config.bowlers) p.id: p.name,
     };
-    _config = InningsConfig(
-      maxOvers: s.overs,
-      battingOrder:
-          batting.players.map((p) => PlayerRef(p.id, p.name)).toList(),
-      bowlers: bowling.players.map((p) => PlayerRef(p.id, p.name)).toList(),
-    );
-    _open = InningsOpen(
-      strikerId: s.strikerId,
-      nonStrikerId: s.nonStrikerId,
-      bowlerId: s.bowlerId,
-    );
     state = eng.startInnings(_config, _open);
     if (BackendConfig.enabled) _goLive();
   }
@@ -139,9 +137,6 @@ class _ScoringScreenState extends State<ScoringScreen> {
     });
     _feedback(delivery);
     _sync?.sendBall(delivery);
-    if (state.status != InningsResultKind.inProgress && mounted) {
-      _showInningsOver();
-    }
   }
 
   // haptics + a transient FOUR / SIX / WICKET flash
@@ -268,7 +263,7 @@ class _ScoringScreenState extends State<ScoringScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: Text('${widget.setup.battingFirst.name} batting'),
+        title: Text('${widget.battingTeamName} • Inn ${widget.inningsNumber}'),
         actions: [
           if (BackendConfig.enabled) _liveChip(),
           if (_created != null)
@@ -607,30 +602,51 @@ class _ScoringScreenState extends State<ScoringScreen> {
 
   Widget _pad() {
     final done = state.status != InningsResultKind.inProgress;
+    if (done) {
+      return SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.all(8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Text(
+                  'Innings complete — ${state.totalRuns}/${state.wickets} (${eng.oversDisplay(state)})',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+              ),
+              Row(
+                children: [
+                  _actionBtn('Undo', _undo, icon: Icons.undo),
+                  _actionBtn('Continue', () => widget.onComplete(state),
+                      icon: Icons.arrow_forward),
+                ],
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     return SafeArea(
       top: false,
-      child: AbsorbPointer(
-        absorbing: done,
-        child: Opacity(
-          opacity: done ? 0.4 : 1,
-          child: Padding(
-            padding: const EdgeInsets.all(8),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
+      child: Padding(
+        padding: const EdgeInsets.all(8),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _modRow(),
+            const SizedBox(height: 6),
+            _numRow([0, 1, 2, 3]),
+            _numRow([4, 5, 6]),
+            Row(
               children: [
-                _modRow(),
-                const SizedBox(height: 6),
-                _numRow([0, 1, 2, 3]),
-                _numRow([4, 5, 6]),
-                Row(
-                  children: [
-                    _actionBtn('OUT', _wicket, danger: true),
-                    _actionBtn('Undo', _undo, icon: Icons.undo),
-                  ],
-                ),
+                _actionBtn('OUT', _wicket, danger: true),
+                _actionBtn('Undo', _undo, icon: Icons.undo),
               ],
             ),
-          ),
+          ],
         ),
       ),
     );
@@ -815,22 +831,4 @@ class _ScoringScreenState extends State<ScoringScreen> {
     );
   }
 
-  void _showInningsOver() {
-    final map = {
-      InningsResultKind.allOut: 'All out',
-      InningsResultKind.oversComplete: 'Overs complete',
-      InningsResultKind.targetReached: 'Target reached',
-    };
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(map[state.status] ?? 'Innings over'),
-        content: Text(
-            'Final: ${state.totalRuns}/${state.wickets} in ${eng.oversDisplay(state)} overs'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK')),
-        ],
-      ),
-    );
-  }
 }
