@@ -10,6 +10,10 @@ workflows:
         script: cd app && flutter create . --platforms=android
       - name: Get Flutter packages
         script: cd app && flutter pub get
+      - name: Generate app icon
+        script: cd app && dart run flutter_launcher_icons
+      - name: Generate splash screen
+        script: cd app && dart run flutter_native_splash:create
       - name: Analyze (non-blocking)
         script: cd app && flutter analyze || true
       - name: Build debug APK

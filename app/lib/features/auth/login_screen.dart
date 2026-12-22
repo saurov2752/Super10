@@ -42,11 +42,18 @@ class _LoginScreenState extends State<LoginScreen> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Icon(Icons.sports_cricket, size: 64),
-                  const SizedBox(height: 12),
-                  Text('CricPulse',
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(24),
+                    child: Image.asset('assets/logo.png',
+                        width: 112, height: 112, fit: BoxFit.cover),
+                  ),
+                  const SizedBox(height: 16),
+                  Text('Super10',
                       textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.headlineMedium),
+                      style: Theme.of(context)
+                          .textTheme
+                          .headlineMedium
+                          ?.copyWith(fontWeight: FontWeight.w800)),
                   const SizedBox(height: 4),
                   Text('Score. Stream. Share.',
                       textAlign: TextAlign.center,

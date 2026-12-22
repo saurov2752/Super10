@@ -17,7 +17,7 @@ class HomeScreen extends StatelessWidget {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('CricPulse'),
+        title: const Text('Super10'),
         actions: [
           IconButton(
             tooltip: 'Sign out',
